@@ -46,6 +46,10 @@ final class Workspace: ObservableObject {
     @Published var sidebarFilter = ""
     @Published var history: [Store.HistoryItem]
     @Published var savedQueries: [Store.SavedQuery]
+    /// The folders tables are shown in. They are this Mac's own: the database knows nothing of them.
+    @Published var folders: ObjectFolders {
+        didSet { if folders != oldValue { store.save(folders: folders, for: session.config.id) } }
+    }
     @Published var palette: Palette?
     @Published var sheet: Sheet?
     /// Room taken by macOS's window tab bar (connections as tabs), so our title bar sits below it.
@@ -61,6 +65,7 @@ final class Workspace: ObservableObject {
         self.store = store
         history = store.history(for: session.config.id)
         savedQueries = store.savedQueries(for: session.config.id)
+        folders = store.folders(for: session.config.id)
     }
 
     var config: ConnectionConfig { session.config }
@@ -115,6 +120,54 @@ final class Workspace: ObservableObject {
                 showError(error, in: window, title: "Couldn't open \(name)")
             }
         }
+    }
+
+    // MARK: Folders
+
+    /// Folders are kept for each list the sidebar shows: one kind, in the schema and database that are open.
+    func folderList(_ kind: DBObject.Kind) -> FolderList {
+        folders[ObjectFolders.Scope(database: database, schema: schema, kind: kind)]
+    }
+
+    func editFolders(_ kind: DBObject.Kind, _ change: (inout FolderList) -> Void) {
+        change(&folders[ObjectFolders.Scope(database: database, schema: schema, kind: kind)])
+    }
+
+    /// Asks for a name and makes the folder, inside `parent` when there is one.
+    func newFolder(_ kind: DBObject.Kind, inside parent: [String] = []) {
+        let noun = kind.title.lowercased()
+        guard let name = ask(parent.isEmpty ? "New folder" : "New folder in \(parent.last ?? "")",
+                             detail: "A folder is a place in this sidebar to keep \(noun) together. It is kept on this Mac: nothing in the database changes.",
+                             placeholder: "Folder", button: "Create") else { return }
+        editFolders(kind) { list in
+            let path = (parent + FolderPath.parts(FolderPath.tidy(name))).joined(separator: "/")
+            list.add(path)
+            // So the new folder can be seen.
+            for i in parent.indices { list.closed.remove(FolderPath.key(Array(parent.prefix(i + 1)))) }
+        }
+    }
+
+    func move(_ object: DBObject, to folder: String) {
+        editFolders(object.kind) { list in
+            list.move(object.name, to: folder)
+            let path = FolderPath.parts(list.folder(of: object.name))
+            for i in path.indices { list.closed.remove(FolderPath.key(Array(path.prefix(i + 1)))) }
+        }
+    }
+
+    func moveToNewFolder(_ object: DBObject) {
+        let current = folderList(object.kind).folder(of: object.name)
+        // Starting from the folder it is in, so a folder inside it only needs a name.
+        guard let name = ask("Move \(object.name) to a new folder", detail: "A slash makes a folder inside another: Billing/Archive is Archive inside Billing. Folders are kept on this Mac: nothing in the database changes.",
+                             placeholder: "Folder", value: current.isEmpty ? "" : current + "/", button: "Move"),
+              !FolderPath.tidy(name).isEmpty else { return }
+        move(object, to: name)
+    }
+
+    func renameFolder(_ kind: DBObject.Kind, _ folder: FolderTree.Folder) {
+        guard let name = ask("Rename \(folder.name)", detail: "A slash puts it inside another folder: Archive/\(folder.name) moves it, and everything in it, into Archive.",
+                             placeholder: "Folder", value: folder.path.joined(separator: "/"), button: "Rename") else { return }
+        editFolders(kind) { $0.rename(folder.path, to: name) }
     }
 
     // MARK: Tabs
@@ -458,6 +511,8 @@ final class Workspace: ObservableObject {
                 _ = try await session.run { try $0.execute(sql) }
                 recordHistory(sql, ms: nil, failed: false)
                 if action != "truncate" {
+                    // A table made later under the same name doesn't start out in this one's folder.
+                    move(object, to: "")
                     tabs.removeAll { if case .table(let t) = $0 { t.object == object } else { false } }
                     if let sel = selectedTab, !tabs.contains(where: { $0.id == sel }) { selectedTab = tabs.last?.id }
                 if let split = splitTab, !tabs.contains(where: { $0.id == split }) || split == selectedTab { splitTab = nil; rightFocused = false }
@@ -939,6 +994,7 @@ struct Sidebar: View {
                         Menu {
                             Button("New table…") { workspace.sheet = .newTable }
                             Button("New view…") { workspace.sheet = .newView }
+                            Button("New folder…") { workspace.newFolder(.table) }
                             Divider()
                             Button("Import SQL file…") { workspace.importSQLFile() }
                             Button("Export database…") { workspace.sheet = .exportDatabase }
@@ -958,9 +1014,12 @@ struct Sidebar: View {
         }
     }
 
+    /// A search finds a table by its name, and by the folder it is in.
     private var filtered: [DBObject] {
         let f = workspace.sidebarFilter.lowercased()
-        return f.isEmpty ? workspace.objects : workspace.objects.filter { $0.name.lowercased().contains(f) }
+        guard !f.isEmpty else { return workspace.objects }
+        let lists = Dictionary(uniqueKeysWithValues: DBObject.Kind.allCases.map { ($0, workspace.folderList($0)) })
+        return workspace.objects.filter { $0.name.lowercased().contains(f) || lists[$0.kind]!.folder(of: $0.name).lowercased().contains(f) }
     }
 
     @ViewBuilder private var items: some View {
@@ -975,8 +1034,11 @@ struct Sidebar: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(DBObject.Kind.allCases, id: \.self) { kind in
                         let list = filtered.filter { $0.kind == kind }
-                        if !list.isEmpty {
-                            let open = !collapsed.contains(kind) || !workspace.sidebarFilter.isEmpty
+                        let searching = !workspace.sidebarFilter.isEmpty
+                        let folders = workspace.folderList(kind)
+                        // A folder made before the first table still has to show somewhere.
+                        if !list.isEmpty || (!searching && !folders.folders.isEmpty) {
+                            let open = !collapsed.contains(kind) || searching
                             Button {
                                 if collapsed.contains(kind) { collapsed.remove(kind) } else { collapsed.insert(kind) }
                             } label: {
@@ -992,7 +1054,14 @@ struct Sidebar: View {
                             }
                             .buttonStyle(.plain)
                             if open {
-                                ForEach(list) { object in ObjectRow(workspace: workspace, object: object) }
+                                ForEach(folders.rows(list, name: \.name, searching: searching)) { row in
+                                    switch row {
+                                    case .folder(let folder):
+                                        FolderRow(workspace: workspace, kind: kind, folder: folder)
+                                    case .item(let object, let depth):
+                                        ObjectRow(workspace: workspace, object: object, folders: folders).padding(.leading, FolderRow.step * CGFloat(depth))
+                                    }
+                                }
                             }
                         }
                     }
@@ -1067,9 +1136,55 @@ struct Sidebar: View {
     }
 }
 
+/// A folder in the sidebar's list of tables: click to open or close it.
+struct FolderRow: View {
+    /// How far what is in a folder steps in: its icon comes under the folder's.
+    static let step: CGFloat = 16
+    @ObservedObject var workspace: Workspace
+    let kind: DBObject.Kind
+    let folder: FolderTree.Folder
+    @State private var hovering = false
+
+    var body: some View {
+        let noun = kind.title.lowercased()
+        Button {
+            workspace.editFolders(kind) { list in
+                if list.closed.contains(folder.key) { list.closed.remove(folder.key) } else { list.closed.insert(folder.key) }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)).foregroundStyle(MB.dim)
+                    .rotationEffect(.degrees(folder.open ? 90 : 0)).frame(width: 8)
+                Image(systemName: "folder").font(.system(size: 10.5)).foregroundStyle(MB.dim).frame(width: 14)
+                Text(folder.name).font(.system(size: 12.5)).foregroundStyle(MB.muted).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text("\(folder.count)").font(.system(size: 10.5)).foregroundStyle(MB.dim.opacity(0.7))
+            }
+            .padding(.leading, 10 + Self.step * CGFloat(folder.depth)).padding(.trailing, 10)
+            .frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? MB.hover : .clear))
+            .padding(.horizontal, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(folder.path.joined(separator: "/"))
+        .accessibilityLabel("\(folder.name), folder, \(folder.count) \(noun)")
+        .accessibilityValue(folder.open ? "open" : "closed")
+        .contextMenu {
+            Button("New folder in \(folder.name)…") { workspace.newFolder(kind, inside: folder.path) }
+            Button("Rename or move…") { workspace.renameFolder(kind, folder) }
+            Divider()
+            Button("Remove folder (keeps its \(noun))") { workspace.editFolders(kind) { $0.remove(folder.path) } }
+        }
+    }
+}
+
 struct ObjectRow: View {
     @ObservedObject var workspace: Workspace
     let object: DBObject
+    /// The folders of the list this row is in, for its Move to folder menu.
+    let folders: FolderList
     @State private var hovering = false
 
     var body: some View {
@@ -1098,6 +1213,16 @@ struct ObjectRow: View {
             Button("Copy name") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(object.name, forType: .string)
+            }
+            Menu("Move to folder") {
+                let current = FolderPath.key(FolderPath.parts(folders.folder(of: object.name)))
+                Button("No folder") { workspace.move(object, to: "") }.disabled(current.isEmpty)
+                ForEach(folders.paths, id: \.self) { path in
+                    Button(path.joined(separator: "/")) { workspace.move(object, to: path.joined(separator: "/")) }
+                        .disabled(FolderPath.key(path) == current)
+                }
+                Divider()
+                Button("New folder…") { workspace.moveToNewFolder(object) }
             }
             if object.kind.isRelation {
                 Divider()

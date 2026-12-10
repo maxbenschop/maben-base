@@ -212,7 +212,7 @@ final class ConnectionListTests: XCTestCase {
         let store = Store(folder: folder)
         store.save(connections: [connection("A", "Clients/Acme")])
         var list = ConnectionList(store: store)
-        guard case .group(let clients) = list.rows[0], case .group(let acme) = list.rows[1] else { return XCTFail("two groups, then the connection") }
+        guard case .folder(let clients) = list.rows[0], case .folder(let acme) = list.rows[1] else { return XCTFail("two groups, then the connection") }
         XCTAssertEqual(list.rows.count, 3)
         list.toggle(acme)
         XCTAssertEqual(list.rows.count, 2)

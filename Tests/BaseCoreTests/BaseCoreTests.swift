@@ -174,17 +174,17 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testAGroupWithSlashesIsAGroupInsideAGroup() {
-        XCTAssertEqual(ConnectionConfig.groupPath("Clients/Acme"), ["Clients", "Acme"])
-        XCTAssertEqual(ConnectionConfig.groupPath(" Clients / Acme //"), ["Clients", "Acme"])
-        XCTAssertEqual(ConnectionConfig.groupPath("Clients"), ["Clients"], "a group from before groups could be inside groups")
-        XCTAssertEqual(ConnectionConfig.groupPath(" / "), [])
-        XCTAssertEqual(ConnectionConfig.tidyGroup("/Clients /  Acme\n/"), "Clients/Acme")
-        XCTAssertEqual(ConnectionConfig.groupKey(["Clients", "ACME"]), "clients/acme")
+        XCTAssertEqual(FolderPath.parts("Clients/Acme"), ["Clients", "Acme"])
+        XCTAssertEqual(FolderPath.parts(" Clients / Acme //"), ["Clients", "Acme"])
+        XCTAssertEqual(FolderPath.parts("Clients"), ["Clients"], "a group from before groups could be inside groups")
+        XCTAssertEqual(FolderPath.parts(" / "), [])
+        XCTAssertEqual(FolderPath.tidy("/Clients /  Acme\n/"), "Clients/Acme")
+        XCTAssertEqual(FolderPath.key(["Clients", "ACME"]), "clients/acme")
         // A file from someone else can't make the list step in without end: the rest stays one name.
-        let deep = ConnectionConfig.groupPath((1...40).map(String.init).joined(separator: "/"))
-        XCTAssertEqual(deep.count, ConnectionConfig.maxGroupDepth)
+        let deep = FolderPath.parts((1...40).map(String.init).joined(separator: "/"))
+        XCTAssertEqual(deep.count, FolderPath.maxDepth)
         XCTAssertEqual(deep.last, (6...40).map(String.init).joined(separator: "/"))
-        XCTAssertEqual(ConnectionConfig.groupPath(ConnectionConfig.tidyGroup(deep.joined(separator: "/"))), deep, "and it reads back the same")
+        XCTAssertEqual(FolderPath.parts(FolderPath.tidy(deep.joined(separator: "/"))), deep, "and it reads back the same")
     }
 
     func testTheConnectionListIsATreeOfGroups() {
@@ -196,8 +196,8 @@ final class ConnectionTests: XCTestCase {
         func text(_ rows: [ConnectionTree.Row]) -> [String] {
             rows.map {
                 switch $0 {
-                case .group(let g): String(repeating: "  ", count: g.depth) + "\(g.open ? "v" : ">") \(g.name) \(g.count)"
-                case .connection(let c, let depth): String(repeating: "  ", count: depth) + c.name
+                case .folder(let g): String(repeating: "  ", count: g.depth) + "\(g.open ? "v" : ">") \(g.name) \(g.count)"
+                case .item(let c, let depth): String(repeating: "  ", count: depth) + c.name
                 }
             }
         }
@@ -242,12 +242,131 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testMovingAGroupTakesWhatIsInsideAlong() {
-        XCTAssertEqual(ConnectionTree.moved("Acme", from: ["Acme"], to: ["Clients", "Acme"]), "Clients/Acme")
-        XCTAssertEqual(ConnectionTree.moved("acme/EU", from: ["Acme"], to: ["Clients", "Acme"]), "Clients/Acme/EU")
-        XCTAssertEqual(ConnectionTree.moved("Clients/Acme/EU", from: ["Clients", "Acme"], to: ["Acme Inc"]), "Acme Inc/EU")
-        XCTAssertNil(ConnectionTree.moved("Acme Inc", from: ["Acme"], to: ["X"]), "a name that only starts the same is another group")
-        XCTAssertNil(ConnectionTree.moved("Clients", from: ["Clients", "Acme"], to: ["X"]))
-        XCTAssertNil(ConnectionTree.moved("", from: ["Acme"], to: ["X"]))
+        XCTAssertEqual(FolderPath.moved("Acme", from: ["Acme"], to: ["Clients", "Acme"]), "Clients/Acme")
+        XCTAssertEqual(FolderPath.moved("acme/EU", from: ["Acme"], to: ["Clients", "Acme"]), "Clients/Acme/EU")
+        XCTAssertEqual(FolderPath.moved("Clients/Acme/EU", from: ["Clients", "Acme"], to: ["Acme Inc"]), "Acme Inc/EU")
+        XCTAssertNil(FolderPath.moved("Acme Inc", from: ["Acme"], to: ["X"]), "a name that only starts the same is another group")
+        XCTAssertNil(FolderPath.moved("Clients", from: ["Clients", "Acme"], to: ["X"]))
+        XCTAssertNil(FolderPath.moved("", from: ["Acme"], to: ["X"]))
+    }
+
+    private func text(_ rows: [FolderTree.Row<String>]) -> [String] {
+        rows.map {
+            switch $0 {
+            case .folder(let f): String(repeating: "  ", count: f.depth) + "\(f.open ? "v" : ">") \(f.name) \(f.count)"
+            case .item(let name, let depth): String(repeating: "  ", count: depth) + name
+            }
+        }
+    }
+
+    func testTablesAreShownInTheFoldersYouMade() {
+        var list = FolderList()
+        XCTAssertTrue(list.isEmpty)
+        let tables = ["customers", "invoices", "old_invoices", "payments", "sessions"]
+        XCTAssertEqual(text(list.rows(tables, name: { $0 })), tables, "without folders the list is as it was")
+
+        list.add(" Billing / Archive/")
+        list.add("billing/archive")   // there already, in other capitals
+        list.add("Empty")
+        XCTAssertEqual(list.folders, ["Billing", "Billing/Archive", "Empty"])
+        list.move("invoices", to: "Billing")
+        list.move("payments", to: "billing")
+        list.move("old_invoices", to: "Billing/Archive")
+        list.move("sessions", to: "Auth\n")   // a folder that wasn't there is made, without the line break
+        XCTAssertEqual(list.folder(of: "sessions"), "Auth")
+        XCTAssertEqual(list.folder(of: "customers"), "")
+        // Folders first, each with what is in it; then what is in no folder. A folder shows when it is empty.
+        XCTAssertEqual(text(list.rows(tables, name: { $0 })), [
+            "v Auth 1",
+            "  sessions",
+            "v Billing 3",
+            "  v Archive 1",
+            "    old_invoices",
+            "  invoices",
+            "  payments",
+            "v Empty 0",
+            "customers",
+        ])
+        XCTAssertEqual(list.paths, [["Auth"], ["Billing"], ["Billing", "Archive"], ["Empty"]])
+
+        list.closed = ["billing"]
+        XCTAssertEqual(text(list.rows(tables, name: { $0 })), ["v Auth 1", "  sessions", "> Billing 3", "v Empty 0", "customers"])
+        // A search leaves out empty folders and opens the closed ones.
+        XCTAssertEqual(text(list.rows(["invoices", "old_invoices"], name: { $0 }, searching: true)),
+                       ["v Billing 2", "  v Archive 1", "    old_invoices", "  invoices"])
+
+        list.move("payments", to: "")
+        XCTAssertEqual(list.folder(of: "payments"), "")
+        XCTAssertNil(list.items["payments"])
+        // A table that is gone from the database just isn't shown; its folder stays.
+        XCTAssertEqual(text(list.rows(["customers"], name: { $0 })), ["v Auth 0", "> Billing 0", "v Empty 0", "customers"])
+    }
+
+    func testRenamingAndRemovingAFolderKeepsEveryTable() {
+        var list = FolderList()
+        list.move("invoices", to: "Billing")
+        list.move("old_invoices", to: "Billing/Archive")
+        list.move("billing_notes", to: "Billing Notes")
+        list.add("Billing/Archive/2019")
+        list.closed = ["billing/archive", "billing notes"]
+
+        list.rename(["Billing"], to: "Money/Billing")
+        XCTAssertEqual(list.items, ["invoices": "Money/Billing", "old_invoices": "Money/Billing/Archive", "billing_notes": "Billing Notes"])
+        XCTAssertEqual(list.paths, [["Billing Notes"], ["Money"], ["Money", "Billing"], ["Money", "Billing", "Archive"], ["Money", "Billing", "Archive", "2019"]])
+        XCTAssertEqual(list.closed, ["money/billing/archive", "billing notes"], "closed folders stay closed under the new name")
+        let before = list
+        list.rename(["Money"], to: " / ")
+        XCTAssertEqual(list, before, "an empty name isn't a rename")
+
+        // Removing a folder takes the folders inside it too; what was in them goes one folder up.
+        list.remove(["Money", "Billing"])
+        XCTAssertEqual(list.items, ["invoices": "Money", "old_invoices": "Money", "billing_notes": "Billing Notes"])
+        XCTAssertEqual(list.paths, [["Billing Notes"], ["Money"]])
+        XCTAssertEqual(list.closed, ["billing notes"])
+        list.remove(["Money"])
+        XCTAssertEqual(list.items, ["billing_notes": "Billing Notes"])
+        list.remove(["Billing Notes"])
+        XCTAssertTrue(list.isEmpty)
+    }
+
+    func testFoldersAreKeptPerConnectionDatabaseSchemaAndKind() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mb-folders-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = Store(folder: dir), connection = UUID(), other = UUID()
+        XCTAssertTrue(store.folders(for: connection).isEmpty)
+
+        var folders = ObjectFolders()
+        let shop = ObjectFolders.Scope(database: "shop", schema: "public", kind: .table)
+        folders[shop].move("invoices", to: "Billing")
+        folders[shop].closed = ["billing"]
+        folders[ObjectFolders.Scope(database: "shop", schema: "public", kind: .view)].add("Reports")
+        folders[ObjectFolders.Scope(database: "blog", schema: nil, kind: .table)] = FolderList()   // nothing in it: not kept
+        store.save(folders: folders, for: connection)
+
+        let read = store.folders(for: connection)
+        XCTAssertEqual(read, folders)
+        XCTAssertEqual(read[shop].folder(of: "invoices"), "Billing")
+        XCTAssertEqual(read[shop].closed, ["billing"])
+        XCTAssertEqual(read[ObjectFolders.Scope(database: "shop", schema: "public", kind: .view)].folders, ["Reports"])
+        XCTAssertTrue(read[ObjectFolders.Scope(database: "shop", schema: "audit", kind: .table)].isEmpty, "another schema has its own folders")
+        XCTAssertTrue(read[ObjectFolders.Scope(database: "blog", schema: "public", kind: .table)].isEmpty, "and so has another database")
+        XCTAssertTrue(store.folders(for: other).isEmpty, "and another connection")
+
+        // A file that was changed by hand is read tidily, and a broken one as no folders.
+        let file = dir.appendingPathComponent("folders-\(connection).json")
+        try Data(#"[{"scope":{"database":"shop","schema":"public","kind":"table"},"list":{"folders":[" a // b "],"items":{"t":"/c/"}}}]"#.utf8).write(to: file)
+        XCTAssertEqual(store.folders(for: connection)[shop].folders, ["a", "a/b", "c"])
+        XCTAssertEqual(store.folders(for: connection)[shop].folder(of: "t"), "c")
+        try Data("{".utf8).write(to: file)
+        XCTAssertTrue(store.folders(for: connection).isEmpty)
+
+        // Deleting the connection, or the last folder, takes the file away.
+        store.save(folders: folders, for: connection)
+        store.forget(connection: connection)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        store.save(folders: folders, for: connection)
+        store.save(folders: ObjectFolders(), for: connection)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
     func testCSV() {

@@ -8,6 +8,9 @@ releases as the GitHub release notes, and base.maben.gg/changelog is built from 
 - Groups can be inside groups: type Clients/Acme as a connection's group and Acme shows inside Clients. Groups open and close with a click and show how many connections they hold; the app remembers which ones you closed
 - Right-click a connection for Move to, and a group to rename it, move it into another group, or start a new connection in it
 - Group names that differ only in capitals are one group now
+- Folders for tables: New folder… in the sidebar's + menu, or right-click a table for Move to folder. Folders can be inside folders (Billing/Archive), open and close with a click, and show how many tables they hold. Views and functions have folders of their own
+- Folders are kept on this Mac, for each connection, database and schema. Nothing in the database changes, so they work on read-only connections too
+- Right-click a folder to make one inside it, rename or move it, or remove it; removing a folder keeps its tables. Searching the sidebar also finds a table by its folder
 
 ## 0.2.3 · 27 November 2026
 

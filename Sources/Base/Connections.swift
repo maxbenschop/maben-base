@@ -18,7 +18,7 @@ final class ConnectionList: ObservableObject {
     var tlsChosen = true
     var secrets: Secrets { Secrets(password: password, ssh: sshSecret, certificate: certificatePassword) }
     @Published var filter = ""
-    /// The groups that are closed in the list, by `ConnectionConfig.groupKey`.
+    /// The groups that are closed in the list, by `FolderPath.key`.
     @Published var collapsed: Set<String> = [] {
         didSet { if persist, collapsed != oldValue { store.save(collapsedGroups: collapsed) } }
     }
@@ -82,18 +82,18 @@ final class ConnectionList: ObservableObject {
     /// Every group there is, for the Move to menu.
     var groups: [[String]] { ConnectionTree.groups(connections) }
 
-    func toggle(_ group: ConnectionTree.Group) {
+    func toggle(_ group: FolderTree.Folder) {
         if collapsed.contains(group.key) { collapsed.remove(group.key) } else { collapsed.insert(group.key) }
     }
 
     /// Opens a group and the groups it is inside, so that what was just put there can be seen.
     private func reveal(_ path: [String]) {
-        collapsed.subtract(path.indices.map { ConnectionConfig.groupKey(Array(path.prefix($0 + 1))) })
+        collapsed.subtract(path.indices.map { FolderPath.key(Array(path.prefix($0 + 1))) })
     }
 
     /// Puts a saved connection in another group ("" for none). The group is made if it isn't there yet.
     func move(_ id: UUID, to group: String) {
-        let group = ConnectionConfig.tidyGroup(group)
+        let group = FolderPath.tidy(group)
         guard let i = connections.firstIndex(where: { $0.id == id }), connections[i].group != group else { return }
         connections[i].group = group
         connections[i].modified = Date()
@@ -106,18 +106,18 @@ final class ConnectionList: ObservableObject {
     /// Renames a group, or moves it when the new name has a slash: "Acme" to "Clients/Acme" puts Acme, and
     /// everything in it, inside Clients.
     func renameGroup(_ path: [String], to name: String) {
-        let to = ConnectionConfig.groupPath(ConnectionConfig.tidyGroup(name))
+        let to = FolderPath.parts(FolderPath.tidy(name))
         guard !path.isEmpty, !to.isEmpty, to != path else { return }
         let now = Date()
         for i in connections.indices {
-            guard let group = ConnectionTree.moved(connections[i].group, from: path, to: to) else { continue }
+            guard let group = FolderPath.moved(connections[i].group, from: path, to: to) else { continue }
             connections[i].group = group
             connections[i].modified = now
             if draft.id == connections[i].id { draft.modified = now }
         }
-        if let group = ConnectionTree.moved(draft.group, from: path, to: to) { draft.group = group }
+        if let group = FolderPath.moved(draft.group, from: path, to: to) { draft.group = group }
         // Groups that were closed stay closed under the new name.
-        let old = ConnectionConfig.groupKey(path), new = ConnectionConfig.groupKey(to)
+        let old = FolderPath.key(path), new = FolderPath.key(to)
         collapsed = Set(collapsed.map { $0 == old ? new : $0.hasPrefix(old + "/") ? new + $0.dropFirst(old.count) : $0 })
         reveal(Array(to.dropLast()))
         persistAll()
@@ -126,7 +126,7 @@ final class ConnectionList: ObservableObject {
     func save() {
         // A pasted value can carry a line break or another control character; no field needs one.
         draft.stripControlCharacters()
-        draft.group = ConnectionConfig.tidyGroup(draft.group)
+        draft.group = FolderPath.tidy(draft.group)
         if draft.name.trimmingCharacters(in: .whitespaces).isEmpty { draft.name = draft.displayName }
         if connections.first(where: { $0.id == draft.id }) != draft { draft.modified = Date() }
         if let i = connections.firstIndex(where: { $0.id == draft.id }) { connections[i] = draft } else { connections.append(draft) }
@@ -258,13 +258,13 @@ struct ConnectionsView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(list.rows) { row in
                         switch row {
-                        case .group(let group):
+                        case .folder(let group):
                             GroupRow(group: group) { list.toggle(group) }
                                 .contextMenu {
                                     Button("New connection in \(group.name)") { list.newConnection(group: group.path.joined(separator: "/")) }
                                     Button("Rename or move…") { rename(group) }
                                 }
-                        case .connection(let c, let depth):
+                        case .item(let c, let depth):
                             ConnectionRow(config: c, selected: list.selected == c.id)
                                 // Inside a first group nothing steps in, as before; each group inside one does.
                                 .padding(.leading, GroupRow.step * CGFloat(max(depth - 1, 0)))
@@ -277,7 +277,7 @@ struct ConnectionsView: View {
                                         Button("No group") { list.move(c.id, to: "") }.disabled(c.groupPath.isEmpty)
                                         ForEach(list.groups, id: \.self) { path in
                                             Button(path.joined(separator: "/")) { list.move(c.id, to: path.joined(separator: "/")) }
-                                                .disabled(ConnectionConfig.groupKey(path) == ConnectionConfig.groupKey(c.groupPath))
+                                                .disabled(FolderPath.key(path) == FolderPath.key(c.groupPath))
                                         }
                                         Divider()
                                         Button("New group…") { moveToNewGroup(c) }
@@ -320,7 +320,7 @@ struct ConnectionsView: View {
         }
     }
 
-    private func rename(_ group: ConnectionTree.Group) {
+    private func rename(_ group: FolderTree.Folder) {
         let path = group.path.joined(separator: "/")
         guard let name = ask("Rename \(group.name)", detail: "A slash puts it inside another group: Clients/\(group.name) moves it, and everything in it, into Clients.",
                              placeholder: "Group", value: path, button: "Rename") else { return }
@@ -339,7 +339,7 @@ struct ConnectionsView: View {
 struct GroupRow: View {
     /// How far a group inside another steps in.
     static let step: CGFloat = 14
-    let group: ConnectionTree.Group
+    let group: FolderTree.Folder
     let toggle: () -> Void
 
     var body: some View {
