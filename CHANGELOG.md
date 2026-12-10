@@ -3,6 +3,10 @@
 Every release of Maben Base. The newest version is at the top. `publish.sh` uses the section for the version it
 releases as the GitHub release notes, and base.maben.gg/changelog is built from this file.
 
+## Unreleased
+
+- Settings… opens again. After the first time it was used, the Settings window opened with no size, so nothing showed: from the menu, with ⌘, and for Check for Updates…
+
 ## 0.3 · 10 December 2026
 
 - Groups can be inside groups: type Clients/Acme as a connection's group and Acme shows inside Clients. Groups open and close with a click and show how many connections they hold; the app remembers which ones you closed

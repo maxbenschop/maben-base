@@ -355,10 +355,11 @@ extension NSWindow {
         let host = NSHostingController(rootView: view)
         host.sizingOptions = []
         contentViewController = host
-        if !setFrameUsingName(autosave) {
-            setContentSize(size)
-            center()
-        }
+        // Taking the view leaves the window with no size at all. Set it before asking for the saved frame:
+        // a window that can't be resized (Settings) only gets its place back from macOS, never its size,
+        // and so opened with nothing to see every time but the first.
+        setContentSize(size)
+        if !setFrameUsingName(autosave) { center() }
         setFrameAutosaveName(autosave)
     }
 }
