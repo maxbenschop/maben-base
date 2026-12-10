@@ -3,6 +3,57 @@ import BaseCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// A table (or view, or function) being dragged out of the sidebar. A folder takes it when it is from the
+/// same connection and list; anything that takes text, like the query editor, gets its name.
+struct DraggedObject: Codable, Equatable, Transferable {
+    var connection: UUID
+    var kind: String
+    var name: String
+
+    init(_ object: DBObject, connection: UUID) {
+        self.connection = connection
+        kind = object.kind.rawValue
+        name = object.name
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .mabenBaseObject)
+        ProxyRepresentation(exporting: \.name)
+    }
+}
+
+extension UTType {
+    /// Declared in Info.plist. Only this app reads it.
+    static let mabenBaseObject = UTType(exportedAs: "gg.maben.base.object")
+}
+
+/// Where a dragged table would land if it were let go now, so that folder can light up.
+struct SidebarDrop: Equatable {
+    /// The row the pointer is over; leaving it clears the target only if no other row took over.
+    var row: String
+    var kind: DBObject.Kind
+    /// The folder's key, "" for no folder.
+    var folder: String
+}
+
+/// Makes a sidebar row a place to let go of a dragged table: it goes to `folder` ("" for no folder).
+private struct FolderDropTarget: ViewModifier {
+    let workspace: Workspace
+    let kind: DBObject.Kind
+    let folder: String
+    let row: String
+    @Binding var target: SidebarDrop?
+
+    func body(content: Content) -> some View {
+        content.dropDestination(for: DraggedObject.self) { dragged, _ in
+            workspace.drop(dragged, kind: kind, into: folder)
+        } isTargeted: { over in
+            if over { target = SidebarDrop(row: row, kind: kind, folder: FolderPath.key(FolderPath.parts(folder))) }
+            else if target?.row == row { target = nil }
+        }
+    }
+}
+
 enum WorkTab: Identifiable {
     case table(TableTab)
     case query(QueryTab)
@@ -162,6 +213,19 @@ final class Workspace: ObservableObject {
                              placeholder: "Folder", value: current.isEmpty ? "" : current + "/", button: "Move"),
               !FolderPath.tidy(name).isEmpty else { return }
         move(object, to: name)
+    }
+
+    /// Tables that were dragged from the sidebar and let go on a folder, or on something in one ("" for no
+    /// folder). False when none of them is from this connection's list of this kind: a table doesn't go
+    /// in a folder for views, or in another connection's sidebar.
+    func drop(_ dragged: [DraggedObject], kind: DBObject.Kind, into folder: String) -> Bool {
+        let names = Set(dragged.filter { $0.connection == config.id && $0.kind == kind.rawValue }.map(\.name))
+        let dropped = objects.filter { $0.kind == kind && names.contains($0.name) }
+        guard !dropped.isEmpty else { return false }
+        let key = FolderPath.key(FolderPath.parts(folder)), list = folderList(kind)
+        // Let go where it already is: nothing changes, and a closed folder isn't opened for it.
+        for object in dropped where FolderPath.key(FolderPath.parts(list.folder(of: object.name))) != key { move(object, to: folder) }
+        return true
     }
 
     func renameFolder(_ kind: DBObject.Kind, _ folder: FolderTree.Folder) {
@@ -983,6 +1047,8 @@ struct EmptyWorkspace: View {
 struct Sidebar: View {
     @ObservedObject var workspace: Workspace
     @State private var collapsed: Set<DBObject.Kind> = [.function]
+    /// Where the table that is being dragged would land.
+    @State private var drop: SidebarDrop?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1050,16 +1116,25 @@ struct Sidebar: View {
                                     Spacer()
                                 }
                                 .foregroundStyle(MB.dim)
-                                .padding(.horizontal, 12).frame(height: 28).contentShape(Rectangle())
+                                .padding(.horizontal, 6).frame(height: 24)
+                                // Lit while a table dragged over it, or over a table in no folder, would leave its folder.
+                                .background(RoundedRectangle(cornerRadius: 6).fill(drop?.kind == kind && drop?.folder == "" ? MB.selected : .clear))
+                                .padding(.horizontal, 6).frame(height: 28).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .modifier(FolderDropTarget(workspace: workspace, kind: kind, folder: "", row: "kind:\(kind.rawValue)", target: $drop))
                             if open {
                                 ForEach(folders.rows(list, name: \.name, searching: searching)) { row in
                                     switch row {
                                     case .folder(let folder):
-                                        FolderRow(workspace: workspace, kind: kind, folder: folder)
+                                        FolderRow(workspace: workspace, kind: kind, folder: folder, targeted: drop?.kind == kind && drop?.folder == folder.key)
+                                            .modifier(FolderDropTarget(workspace: workspace, kind: kind, folder: folder.path.joined(separator: "/"),
+                                                                       row: "\(kind.rawValue):\(row.id)", target: $drop))
                                     case .item(let object, let depth):
+                                        // Let go on a table, a dragged one goes where that table is.
                                         ObjectRow(workspace: workspace, object: object, folders: folders).padding(.leading, FolderRow.step * CGFloat(depth))
+                                            .modifier(FolderDropTarget(workspace: workspace, kind: kind, folder: folders.folder(of: object.name),
+                                                                       row: "\(kind.rawValue):\(row.id)", target: $drop))
                                     }
                                 }
                             }
@@ -1143,6 +1218,8 @@ struct FolderRow: View {
     @ObservedObject var workspace: Workspace
     let kind: DBObject.Kind
     let folder: FolderTree.Folder
+    /// A table is being dragged over it, or over something in it.
+    var targeted = false
     @State private var hovering = false
 
     var body: some View {
@@ -1162,7 +1239,7 @@ struct FolderRow: View {
             }
             .padding(.leading, 10 + Self.step * CGFloat(folder.depth)).padding(.trailing, 10)
             .frame(height: 26)
-            .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? MB.hover : .clear))
+            .background(RoundedRectangle(cornerRadius: 6).fill(targeted ? MB.selected : hovering ? MB.hover : .clear))
             .padding(.horizontal, 6)
             .contentShape(Rectangle())
         }
@@ -1203,6 +1280,7 @@ struct ObjectRow: View {
         .contentShape(Rectangle())
         .onTapGesture { workspace.open(object) }
         .onHover { hovering = $0 }
+        .draggable(DraggedObject(object, connection: workspace.config.id))
         .help(object.name)
         .contextMenu {
             Button("Open") { workspace.open(object) }

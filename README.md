@@ -42,7 +42,7 @@ MongoDB collections show as tables with a column per top-level field, and the qu
 **Server** (Postgres, MySQL): a window with running queries (stop the query or end the connection), users and permissions (create, password, grant and revoke, delete; the SQL is shown first), and live metrics with charts.
 
 **Browse and edit.**
-- Tables, views, materialized views and functions in the sidebar, each opening in a tab. Keep them in folders, and folders inside folders: the folders are the app's own and change nothing in the database. Rows load 300 at a time, sorted and filtered on the server.
+- Tables, views, materialized views and functions in the sidebar, each opening in a tab. Keep them in folders, and folders inside folders, by dragging or from the menu: the folders are the app's own and change nothing in the database. Rows load 300 at a time, sorted and filtered on the server.
 - Cells select like a spreadsheet: click, drag or shift-click a block, move with the arrow keys and Tab, press Return to edit. ⌘C copies the cells, and ⌘V pastes spreadsheet rows into the selected cells or as new rows.
 - Changed cells turn pink, deleted rows red, new rows green. ⌘S writes everything in one transaction, and **Show SQL** shows exactly what will run. If a row changed underneath you, nothing is saved.
 - Foreign keys link: an arrow in the cell (or **Open** in the row details) opens the referenced row.
