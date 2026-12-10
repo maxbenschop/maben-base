@@ -318,6 +318,130 @@ public struct ConnectionConfig: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+// MARK: - Groups
+
+extension ConnectionConfig {
+    /// How deep groups go. A group from a file or the synced list can have any number of parts; past this
+    /// level the rest stays one name, so the list never steps in without end.
+    public static let maxGroupDepth = 6
+
+    /// A group can be inside another: "Clients/Acme" is Acme inside Clients. These are the parts, outermost
+    /// first. Spaces around a part and empty parts don't count, so "Clients / Acme/" is the same group.
+    public static func groupPath(_ group: String) -> [String] {
+        let parts = group.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard parts.count > maxGroupDepth else { return parts }
+        return parts.prefix(maxGroupDepth - 1) + [parts.dropFirst(maxGroupDepth - 1).joined(separator: "/")]
+    }
+
+    public var groupPath: [String] { Self.groupPath(group) }
+
+    /// A group as it is saved: "Clients/Acme", without control characters.
+    public static func tidyGroup(_ group: String) -> String {
+        groupPath(String(String.UnicodeScalarView(group.unicodeScalars.filter { !isControl($0) }))).joined(separator: "/")
+    }
+
+    /// What tells groups apart. Capitals don't: the list shows every group in capitals, so "clients" and
+    /// "Clients" are one.
+    public static func groupKey(_ path: [String]) -> String { path.map { $0.lowercased() }.joined(separator: "/") }
+}
+
+/// The connections window's list, top to bottom: connections without a group, then each group with its own
+/// connections and the groups inside it.
+public enum ConnectionTree {
+    public struct Group: Hashable, Sendable {
+        /// Outermost first; the last part is the group's own name.
+        public let path: [String]
+        /// The connections in it and in the groups inside it.
+        public let count: Int
+        public let open: Bool
+        public var name: String { path.last ?? "" }
+        public var key: String { ConnectionConfig.groupKey(path) }
+        public var depth: Int { path.count - 1 }
+    }
+
+    public enum Row: Hashable, Identifiable, Sendable {
+        case group(Group)
+        /// `depth` is how many groups it is inside.
+        case connection(ConnectionConfig, depth: Int)
+
+        public var id: String {
+            switch self {
+            case .group(let g): "group:" + g.key
+            case .connection(let c, _): c.id.uuidString
+            }
+        }
+    }
+
+    private final class Node {
+        var name: String
+        var connections: [ConnectionConfig] = []
+        var children: [String: Node] = [:]
+        init(name: String) { self.name = name }
+        var count: Int { children.values.reduce(connections.count) { $0 + $1.count } }
+    }
+
+    /// `collapsed` holds the keys of the groups that are closed. A search opens every group, so what it
+    /// finds is never hidden.
+    public static func rows(_ connections: [ConnectionConfig], filter: String = "", collapsed: Set<String> = []) -> [Row] {
+        let f = filter.lowercased()
+        let root = Node(name: "")
+        for c in connections where f.isEmpty || c.displayName.lowercased().contains(f) || c.summary.lowercased().contains(f) || c.group.lowercased().contains(f) {
+            var node = root
+            for part in c.groupPath {
+                let key = part.lowercased()
+                if let child = node.children[key] {
+                    // Two spellings of one group: always show the same one.
+                    if part < child.name { child.name = part }
+                    node = child
+                } else {
+                    let child = Node(name: part)
+                    node.children[key] = child
+                    node = child
+                }
+            }
+            node.connections.append(c)
+        }
+        var rows: [Row] = []
+        func add(_ node: Node, path: [String]) {
+            let own = node.connections.sorted { a, b in
+                let order = a.displayName.localizedStandardCompare(b.displayName)
+                return order != .orderedSame ? order == .orderedAscending : a.id.uuidString < b.id.uuidString
+            }
+            rows += own.map { .connection($0, depth: path.count) }
+            let keys = node.children.keys.sorted { a, b in
+                let order = a.localizedStandardCompare(b)
+                return order != .orderedSame ? order == .orderedAscending : a < b
+            }
+            for key in keys {
+                let child = node.children[key]!
+                let group = Group(path: path + [child.name], count: child.count, open: !f.isEmpty || !collapsed.contains(ConnectionConfig.groupKey(path + [child.name])))
+                rows.append(.group(group))
+                if group.open { add(child, path: group.path) }
+            }
+        }
+        add(root, path: [])
+        return rows
+    }
+
+    /// Every group there is, in the order of the list.
+    public static func groups(_ connections: [ConnectionConfig]) -> [[String]] {
+        rows(connections).compactMap { if case .group(let g) = $0 { g.path } else { nil } }
+    }
+
+    /// Whether a connection's group is `path` or a group inside it.
+    public static func isInside(_ group: String, _ path: [String]) -> Bool {
+        let own = ConnectionConfig.groupPath(group)
+        return own.count >= path.count && ConnectionConfig.groupKey(Array(own.prefix(path.count))) == ConnectionConfig.groupKey(path)
+    }
+
+    /// A group after `path` was renamed or moved to `to`: what was inside it stays inside it. Nil when the
+    /// group isn't `path` or inside it.
+    public static func moved(_ group: String, from path: [String], to: [String]) -> String? {
+        guard !path.isEmpty, isInside(group, path) else { return nil }
+        return ConnectionConfig.tidyGroup((to + ConnectionConfig.groupPath(group).dropFirst(path.count)).joined(separator: "/"))
+    }
+}
+
 /// Which hosts count as near: this Mac and private networks. A plain connection there is ordinary;
 /// anywhere else it puts the password on the open internet.
 public enum HostScope {

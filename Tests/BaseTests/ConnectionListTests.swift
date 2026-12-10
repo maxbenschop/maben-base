@@ -142,6 +142,93 @@ final class ConnectionListTests: XCTestCase {
         XCTAssertTrue(list.withheld.isEmpty)
     }
 
+    private func connection(_ name: String, _ group: String) -> ConnectionConfig {
+        var c = ConnectionConfig()
+        c.name = name
+        c.group = group
+        return c
+    }
+
+    func testSavingTidiesTheGroupAndOpensIt() {
+        let list = ConnectionList(store: Store(folder: folder), persist: false, initial: [])
+        list.collapsed = ["clients", "clients/acme", "work"]
+        list.newConnection(group: "Clients")
+        XCTAssertEqual(list.draft.group, "Clients")
+        list.draft.name = "Shop"
+        list.draft.group = " Clients / Acme/ "
+        list.save()
+        XCTAssertEqual(list.connections.map(\.group), ["Clients/Acme"])
+        XCTAssertEqual(list.collapsed, ["work"], "the saved connection can be seen")
+        XCTAssertEqual(list.groups, [["Clients"], ["Clients", "Acme"]])
+    }
+
+    func testMovingAConnectionToAnotherGroup() {
+        let shop = connection("Shop", ""), blog = connection("Blog", "Clients")
+        let store = Store(folder: folder)
+        store.save(connections: [shop, blog])
+        let list = ConnectionList(store: store)
+        list.select(shop.id)
+        list.draft.host = "typed.example.com"   // not saved yet
+        list.collapsed = ["clients"]
+        list.move(shop.id, to: "Clients / Acme")
+        XCTAssertEqual(list.connections.map(\.group), ["Clients/Acme", "Clients"])
+        XCTAssertGreaterThan(list.connections[0].modified, shop.modified, "so the other Macs take the change")
+        XCTAssertEqual(list.connections[1].modified, blog.modified)
+        XCTAssertEqual(list.draft.group, "Clients/Acme")
+        XCTAssertEqual(list.draft.host, "typed.example.com", "what was being typed stays")
+        XCTAssertEqual(list.connections[0].host, shop.host, "and isn't saved by the move")
+        XCTAssertTrue(list.collapsed.isEmpty)
+        XCTAssertEqual(store.connections().map(\.group), ["Clients/Acme", "Clients"])
+
+        list.move(shop.id, to: "")
+        XCTAssertEqual(list.connections[0].group, "")
+        XCTAssertEqual(list.groups, [["Clients"]], "a group is there for as long as something is in it")
+    }
+
+    func testRenamingAGroupMovesEverythingInIt() {
+        let a = connection("A", "Acme"), b = connection("B", "acme/EU"), c = connection("C", "Acme Inc"), d = connection("D", "")
+        let store = Store(folder: folder)
+        store.save(connections: [a, b, c, d])
+        let list = ConnectionList(store: store)
+        list.select(b.id)
+        list.collapsed = ["acme/eu", "acme inc"]
+        list.renameGroup(["Acme"], to: "Clients/Acme")
+        XCTAssertEqual(list.connections.map(\.group), ["Clients/Acme", "Clients/Acme/EU", "Acme Inc", ""])
+        XCTAssertEqual(list.draft.group, "Clients/Acme/EU")
+        XCTAssertEqual(list.collapsed, ["clients/acme/eu", "acme inc"], "closed groups stay closed under the new name")
+        XCTAssertGreaterThan(list.connections[1].modified, b.modified)
+        XCTAssertEqual(list.connections[2].modified, c.modified, "Acme Inc is another group")
+        XCTAssertEqual(store.connections().map(\.group), ["Clients/Acme", "Clients/Acme/EU", "Acme Inc", ""])
+
+        // An empty name isn't a rename.
+        list.renameGroup(["Clients", "Acme"], to: " / ")
+        XCTAssertEqual(list.connections.map(\.group), ["Clients/Acme", "Clients/Acme/EU", "Acme Inc", ""])
+        // Onto a group that is there already: the two become one.
+        list.renameGroup(["Clients", "Acme"], to: "acme inc")
+        XCTAssertEqual(list.groups, [["Acme Inc"], ["Acme Inc", "EU"]])
+    }
+
+    func testClosedGroupsAreRememberedOnThisMac() {
+        let store = Store(folder: folder)
+        store.save(connections: [connection("A", "Clients/Acme")])
+        var list = ConnectionList(store: store)
+        guard case .group(let clients) = list.rows[0], case .group(let acme) = list.rows[1] else { return XCTFail("two groups, then the connection") }
+        XCTAssertEqual(list.rows.count, 3)
+        list.toggle(acme)
+        XCTAssertEqual(list.rows.count, 2)
+        list = ConnectionList(store: store)
+        XCTAssertEqual(list.collapsed, ["clients/acme"])
+        XCTAssertEqual(list.rows.count, 2)
+        list.toggle(clients)
+        list.toggle(clients)
+        XCTAssertEqual(ConnectionList(store: store).collapsed, ["clients/acme"])
+        // A demo keeps everything in memory.
+        let demo = ConnectionList(store: store, persist: false, initial: [connection("A", "Clients")])
+        XCTAssertTrue(demo.collapsed.isEmpty)
+        demo.collapsed = ["clients"]
+        XCTAssertEqual(store.collapsedGroups(), ["clients/acme"])
+    }
+
     func testCSVFilesProtectAgainstFormulasWhenAsked() {
         let columns = [ResultColumn(name: "a", typeName: "")]
         let rows: [[String?]] = [["=1+1"], ["-5"]]

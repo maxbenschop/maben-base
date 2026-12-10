@@ -18,6 +18,10 @@ final class ConnectionList: ObservableObject {
     var tlsChosen = true
     var secrets: Secrets { Secrets(password: password, ssh: sshSecret, certificate: certificatePassword) }
     @Published var filter = ""
+    /// The groups that are closed in the list, by `ConnectionConfig.groupKey`.
+    @Published var collapsed: Set<String> = [] {
+        didSet { if persist, collapsed != oldValue { store.save(collapsedGroups: collapsed) } }
+    }
     @Published var busy: String?
     @Published var testResult: (ok: Bool, text: String)?
     let store: Store
@@ -30,6 +34,7 @@ final class ConnectionList: ObservableObject {
         // Passwords saved by an older version get tied to the server they are for, before anything reads them.
         if persist { store.adoptSavedPasswords() }
         connections = initial ?? store.connections()
+        if persist { collapsed = store.collapsedGroups() }
         if let first = connections.first { select(first.id) }
     }
 
@@ -47,9 +52,10 @@ final class ConnectionList: ObservableObject {
         }
     }
 
-    func newConnection(kind: DatabaseKind = .postgres) {
+    func newConnection(kind: DatabaseKind = .postgres, group: String = "") {
         var c = ConnectionConfig()
         c.kind = kind
+        c.group = group
         c.port = kind.defaultPort
         c.user = kind == .postgres ? NSUserName() : kind == .mysql ? "root" : ""
         c.tls = ConnectionConfig.defaultTLS(kind: kind, host: c.host)
@@ -70,21 +76,62 @@ final class ConnectionList: ObservableObject {
         if isNew && !tlsChosen { draft.tls = ConnectionConfig.defaultTLS(kind: draft.kind, host: draft.host) }
     }
 
-    var grouped: [(group: String, items: [ConnectionConfig])] {
-        let f = filter.lowercased()
-        let list = connections.filter { f.isEmpty || $0.displayName.lowercased().contains(f) || $0.summary.lowercased().contains(f) || $0.group.lowercased().contains(f) }
-        let groups = Dictionary(grouping: list, by: \.group)
-        return groups.keys.sorted { a, b in a.isEmpty != b.isEmpty ? a.isEmpty : a.localizedStandardCompare(b) == .orderedAscending }
-            .map { ($0, groups[$0]!.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }) }
+    /// The list as it is shown: groups, the groups inside them, and their connections.
+    var rows: [ConnectionTree.Row] { ConnectionTree.rows(connections, filter: filter, collapsed: collapsed) }
+
+    /// Every group there is, for the Move to menu.
+    var groups: [[String]] { ConnectionTree.groups(connections) }
+
+    func toggle(_ group: ConnectionTree.Group) {
+        if collapsed.contains(group.key) { collapsed.remove(group.key) } else { collapsed.insert(group.key) }
+    }
+
+    /// Opens a group and the groups it is inside, so that what was just put there can be seen.
+    private func reveal(_ path: [String]) {
+        collapsed.subtract(path.indices.map { ConnectionConfig.groupKey(Array(path.prefix($0 + 1))) })
+    }
+
+    /// Puts a saved connection in another group ("" for none). The group is made if it isn't there yet.
+    func move(_ id: UUID, to group: String) {
+        let group = ConnectionConfig.tidyGroup(group)
+        guard let i = connections.firstIndex(where: { $0.id == id }), connections[i].group != group else { return }
+        connections[i].group = group
+        connections[i].modified = Date()
+        // The editor may hold changes that aren't saved yet: only its group follows.
+        if draft.id == id { draft.group = group; draft.modified = connections[i].modified }
+        reveal(connections[i].groupPath)
+        persistAll()
+    }
+
+    /// Renames a group, or moves it when the new name has a slash: "Acme" to "Clients/Acme" puts Acme, and
+    /// everything in it, inside Clients.
+    func renameGroup(_ path: [String], to name: String) {
+        let to = ConnectionConfig.groupPath(ConnectionConfig.tidyGroup(name))
+        guard !path.isEmpty, !to.isEmpty, to != path else { return }
+        let now = Date()
+        for i in connections.indices {
+            guard let group = ConnectionTree.moved(connections[i].group, from: path, to: to) else { continue }
+            connections[i].group = group
+            connections[i].modified = now
+            if draft.id == connections[i].id { draft.modified = now }
+        }
+        if let group = ConnectionTree.moved(draft.group, from: path, to: to) { draft.group = group }
+        // Groups that were closed stay closed under the new name.
+        let old = ConnectionConfig.groupKey(path), new = ConnectionConfig.groupKey(to)
+        collapsed = Set(collapsed.map { $0 == old ? new : $0.hasPrefix(old + "/") ? new + $0.dropFirst(old.count) : $0 })
+        reveal(Array(to.dropLast()))
+        persistAll()
     }
 
     func save() {
         // A pasted value can carry a line break or another control character; no field needs one.
         draft.stripControlCharacters()
+        draft.group = ConnectionConfig.tidyGroup(draft.group)
         if draft.name.trimmingCharacters(in: .whitespaces).isEmpty { draft.name = draft.displayName }
         if connections.first(where: { $0.id == draft.id }) != draft { draft.modified = Date() }
         if let i = connections.firstIndex(where: { $0.id == draft.id }) { connections[i] = draft } else { connections.append(draft) }
         selected = draft.id
+        reveal(draft.groupPath)
         // Saved for what the connection points at now: this is the one place a password moves to a new host.
         if persist { secrets.save(draft) }
         withheld = []
@@ -209,18 +256,32 @@ struct ConnectionsView: View {
             MBSearchField(placeholder: "Search connections", text: $list.filter).padding(10)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(list.grouped, id: \.group) { group in
-                        if !group.group.isEmpty {
-                            Text(group.group.uppercased()).font(.system(size: 10.5, weight: .semibold)).tracking(0.4)
-                                .foregroundStyle(MB.dim).padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 4)
-                        }
-                        ForEach(group.items) { c in
+                    ForEach(list.rows) { row in
+                        switch row {
+                        case .group(let group):
+                            GroupRow(group: group) { list.toggle(group) }
+                                .contextMenu {
+                                    Button("New connection in \(group.name)") { list.newConnection(group: group.path.joined(separator: "/")) }
+                                    Button("Rename or move…") { rename(group) }
+                                }
+                        case .connection(let c, let depth):
                             ConnectionRow(config: c, selected: list.selected == c.id)
+                                // Inside a first group nothing steps in, as before; each group inside one does.
+                                .padding(.leading, GroupRow.step * CGFloat(max(depth - 1, 0)))
                                 .onTapGesture(count: 2) { list.select(c.id); list.connect(window: window()) }
                                 .onTapGesture { list.select(c.id) }
                                 .contextMenu {
                                     Button("Connect") { list.select(c.id); list.connect(window: window()) }
                                     Button("Duplicate") { list.duplicate(c.id) }
+                                    Menu("Move to") {
+                                        Button("No group") { list.move(c.id, to: "") }.disabled(c.groupPath.isEmpty)
+                                        ForEach(list.groups, id: \.self) { path in
+                                            Button(path.joined(separator: "/")) { list.move(c.id, to: path.joined(separator: "/")) }
+                                                .disabled(ConnectionConfig.groupKey(path) == ConnectionConfig.groupKey(c.groupPath))
+                                        }
+                                        Divider()
+                                        Button("New group…") { moveToNewGroup(c) }
+                                    }
                                     Button("Export…") { list.exportConnections([c.id]) }
                                     Divider()
                                     Button("Delete…") {
@@ -257,6 +318,47 @@ struct ConnectionsView: View {
             }
             .padding(.horizontal, 14).frame(height: 44)
         }
+    }
+
+    private func rename(_ group: ConnectionTree.Group) {
+        let path = group.path.joined(separator: "/")
+        guard let name = ask("Rename \(group.name)", detail: "A slash puts it inside another group: Clients/\(group.name) moves it, and everything in it, into Clients.",
+                             placeholder: "Group", value: path, button: "Rename") else { return }
+        list.renameGroup(group.path, to: name)
+    }
+
+    private func moveToNewGroup(_ c: ConnectionConfig) {
+        // Starting from the group it is in, so a group inside it only needs a name.
+        guard let name = ask("Move \(c.displayName) to a new group", detail: "A slash makes a group inside another: Clients/Acme is Acme inside Clients.",
+                             placeholder: "Group", value: c.group.isEmpty ? "" : c.group + "/", button: "Move") else { return }
+        list.move(c.id, to: name)
+    }
+}
+
+/// A group's header in the connections list: click to open or close it.
+struct GroupRow: View {
+    /// How far a group inside another steps in.
+    static let step: CGFloat = 14
+    let group: ConnectionTree.Group
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
+                    .rotationEffect(.degrees(group.open ? 90 : 0))
+                Text(group.name.uppercased()).font(.system(size: 10.5, weight: .semibold)).tracking(0.4).lineLimit(1)
+                Text("\(group.count)").font(.system(size: 10.5)).foregroundStyle(MB.dim.opacity(0.7))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(MB.dim)
+            .padding(.leading, 16 + Self.step * CGFloat(group.depth)).padding(.trailing, 12)
+            .frame(height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, group.depth == 0 ? 6 : 0)
+        .accessibilityLabel("\(group.name), group, \(group.count) connection\(group.count == 1 ? "" : "s")")
+        .accessibilityValue(group.open ? "open" : "closed")
     }
 }
 
@@ -322,7 +424,7 @@ struct ConnectionEditor: View {
                         }),
                                     label: { $0.title }, tint: { $0.color })
                     }
-                    row("Group") { MBField(placeholder: "Optional, e.g. a client or project", text: $list.draft.group) }
+                    row("Group") { MBField(placeholder: "Optional, e.g. Clients, or Clients/Acme for a group inside it", text: $list.draft.group) }
                     Hairline()
                     if list.draft.kind.isFile {
                         row("File") {
