@@ -50,7 +50,7 @@ public final class Store {
         save(Dictionary(connections.filter { !$0.localToolPath.isEmpty }.map { ($0.id.uuidString, $0.localToolPath) }, uniquingKeysWith: { a, _ in a }), "tools.json")
     }
 
-    /// The groups that are closed in the connections window (`ConnectionConfig.groupKey`). How the list
+    /// The groups that are closed in the connections window (`FolderPath.key`). How the list
     /// looks on this Mac: it isn't synced or exported.
     public func collapsedGroups() -> Set<String> { Set(load("collapsed-groups.json", as: [String].self) ?? []) }
 
@@ -121,6 +121,17 @@ public final class Store {
     public func savedQueries(for connection: UUID) -> [SavedQuery] { load("queries-\(connection).json", as: [SavedQuery].self) ?? [] }
     public func save(queries: [SavedQuery], for connection: UUID) { save(queries, "queries-\(connection).json") }
 
+    /// The folders tables are shown in, in this connection's sidebar.
+    public func folders(for connection: UUID) -> ObjectFolders { load("folders-\(connection).json", as: ObjectFolders.self) ?? ObjectFolders() }
+
+    public func save(folders: ObjectFolders, for connection: UUID) {
+        if folders.isEmpty {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent("folders-\(connection).json"))
+        } else {
+            save(folders, "folders-\(connection).json")
+        }
+    }
+
     // MARK: Snippets (shared by all connections)
 
     public struct Snippet: Codable, Hashable, Identifiable, Sendable {
@@ -137,7 +148,7 @@ public final class Store {
     public func save(snippets: [Snippet]) { save(snippets, "snippets.json") }
 
     public func forget(connection: UUID) {
-        for name in ["history-\(connection).json", "queries-\(connection).json"] {
+        for name in ["history-\(connection).json", "queries-\(connection).json", "folders-\(connection).json"] {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
         }
         for slot in SecretSlot.allCases { Keychain.delete(account: connection.uuidString + slot.rawValue) }
