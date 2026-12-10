@@ -294,7 +294,7 @@ enum Demo {
         c.tls = .off
         var prod = ConnectionConfig()
         prod.name = "Shop production"
-        prod.group = "Clients"
+        prod.group = "Clients/Acme"
         prod.environment = .production
         prod.host = "db.example.com"
         prod.user = "app"

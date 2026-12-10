@@ -173,6 +173,83 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(merged.map(\.name), ["theirs new", "local only", "edited after delete", "remote only"])
     }
 
+    func testAGroupWithSlashesIsAGroupInsideAGroup() {
+        XCTAssertEqual(ConnectionConfig.groupPath("Clients/Acme"), ["Clients", "Acme"])
+        XCTAssertEqual(ConnectionConfig.groupPath(" Clients / Acme //"), ["Clients", "Acme"])
+        XCTAssertEqual(ConnectionConfig.groupPath("Clients"), ["Clients"], "a group from before groups could be inside groups")
+        XCTAssertEqual(ConnectionConfig.groupPath(" / "), [])
+        XCTAssertEqual(ConnectionConfig.tidyGroup("/Clients /  Acme\n/"), "Clients/Acme")
+        XCTAssertEqual(ConnectionConfig.groupKey(["Clients", "ACME"]), "clients/acme")
+        // A file from someone else can't make the list step in without end: the rest stays one name.
+        let deep = ConnectionConfig.groupPath((1...40).map(String.init).joined(separator: "/"))
+        XCTAssertEqual(deep.count, ConnectionConfig.maxGroupDepth)
+        XCTAssertEqual(deep.last, (6...40).map(String.init).joined(separator: "/"))
+        XCTAssertEqual(ConnectionConfig.groupPath(ConnectionConfig.tidyGroup(deep.joined(separator: "/"))), deep, "and it reads back the same")
+    }
+
+    func testTheConnectionListIsATreeOfGroups() {
+        func c(_ name: String, _ group: String) -> ConnectionConfig {
+            var x = ConnectionConfig(); x.name = name; x.group = group; return x
+        }
+        let all = [c("Zeta", "Clients/Acme"), c("Local", ""), c("Beta 10", "Clients/Beta"), c("Beta 2", "clients/beta"),
+                   c("Intake", "Clients"), c("Alpha", "Clients/Acme"), c("Own", "Work"), c("Deep", "Clients/Acme/EU")]
+        func text(_ rows: [ConnectionTree.Row]) -> [String] {
+            rows.map {
+                switch $0 {
+                case .group(let g): String(repeating: "  ", count: g.depth) + "\(g.open ? "v" : ">") \(g.name) \(g.count)"
+                case .connection(let c, let depth): String(repeating: "  ", count: depth) + c.name
+                }
+            }
+        }
+        // Without a group first, then each group: its own connections, then the groups inside it. Names
+        // sort the way Finder does, and capitals don't make a second group.
+        XCTAssertEqual(text(ConnectionTree.rows(all)), [
+            "Local",
+            "v Clients 6",
+            "  Intake",
+            "  v Acme 3",
+            "    Alpha",
+            "    Zeta",
+            "    v EU 1",
+            "      Deep",
+            "  v Beta 2",
+            "    Beta 2",
+            "    Beta 10",
+            "v Work 1",
+            "  Own",
+        ])
+        // A closed group hides what is in it and still counts it.
+        XCTAssertEqual(text(ConnectionTree.rows(all, collapsed: ["clients/acme", "work"])), [
+            "Local",
+            "v Clients 6",
+            "  Intake",
+            "  > Acme 3",
+            "  v Beta 2",
+            "    Beta 2",
+            "    Beta 10",
+            "> Work 1",
+        ])
+        // A search opens closed groups, and keeps the groups a match is inside.
+        XCTAssertEqual(text(ConnectionTree.rows(all, filter: "deep", collapsed: ["clients", "clients/acme"])), [
+            "v Clients 1",
+            "  v Acme 1",
+            "    v EU 1",
+            "      Deep",
+        ])
+        XCTAssertEqual(text(ConnectionTree.rows(all, filter: "acme")), ["v Clients 3", "  v Acme 3", "    Alpha", "    Zeta", "    v EU 1", "      Deep"])
+        XCTAssertEqual(ConnectionTree.groups(all), [["Clients"], ["Clients", "Acme"], ["Clients", "Acme", "EU"], ["Clients", "Beta"], ["Work"]])
+        XCTAssertEqual(Set(ConnectionTree.rows(all).map(\.id)).count, 13, "every row has its own id")
+    }
+
+    func testMovingAGroupTakesWhatIsInsideAlong() {
+        XCTAssertEqual(ConnectionTree.moved("Acme", from: ["Acme"], to: ["Clients", "Acme"]), "Clients/Acme")
+        XCTAssertEqual(ConnectionTree.moved("acme/EU", from: ["Acme"], to: ["Clients", "Acme"]), "Clients/Acme/EU")
+        XCTAssertEqual(ConnectionTree.moved("Clients/Acme/EU", from: ["Clients", "Acme"], to: ["Acme Inc"]), "Acme Inc/EU")
+        XCTAssertNil(ConnectionTree.moved("Acme Inc", from: ["Acme"], to: ["X"]), "a name that only starts the same is another group")
+        XCTAssertNil(ConnectionTree.moved("Clients", from: ["Clients", "Acme"], to: ["X"]))
+        XCTAssertNil(ConnectionTree.moved("", from: ["Acme"], to: ["X"]))
+    }
+
     func testCSV() {
         let rows = Export.parseCSV("a,b\n1,\"x, \"\"y\"\"\"\n2,\"multi\nline\"\n")
         XCTAssertEqual(rows, [["a", "b"], ["1", "x, \"y\""], ["2", "multi\nline"]])

@@ -29,7 +29,7 @@ MongoDB collections show as tables with a column per top-level field, and the qu
 
 ## What it does
 
-**Connections.** Saved connections in groups, with a colour tag (local, development, staging, production). Paste a URL (postgres://, mysql://, sqlserver://, mongodb+srv://, redis://, …) to fill in the form. Passwords, SSH passwords and certificate passwords go in your Keychain.
+**Connections.** Saved connections in groups, and groups inside groups (Clients/Acme), with a colour tag (local, development, staging, production). Paste a URL (postgres://, mysql://, sqlserver://, mongodb+srv://, redis://, …) to fill in the form. Passwords, SSH passwords and certificate passwords go in your Keychain.
 - **SSH tunnels** through the system `ssh` (your `~/.ssh/config`, agent and jump hosts), with a key, a key with a passphrase, or a password.
 - **TLS:** off, prefer, require (any certificate) or verify, with your own CA file and a client certificate (.p12) when needed. A new connection starts on verify for a server out on the internet and on prefer for this Mac and private networks. Prefer only goes on without encryption nearby; anywhere else it stops and says so. Engines reached over HTTPS always check the certificate unless you chose require.
 - **Unix sockets:** a host starting with `/` (Postgres socket directory or file, MySQL socket).

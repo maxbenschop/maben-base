@@ -50,6 +50,12 @@ public final class Store {
         save(Dictionary(connections.filter { !$0.localToolPath.isEmpty }.map { ($0.id.uuidString, $0.localToolPath) }, uniquingKeysWith: { a, _ in a }), "tools.json")
     }
 
+    /// The groups that are closed in the connections window (`ConnectionConfig.groupKey`). How the list
+    /// looks on this Mac: it isn't synced or exported.
+    public func collapsedGroups() -> Set<String> { Set(load("collapsed-groups.json", as: [String].self) ?? []) }
+
+    public func save(collapsedGroups: Set<String>) { save(collapsedGroups.sorted(), "collapsed-groups.json") }
+
     /// Where sqlplus or duckdb is, per connection. A file of its own that stays on this Mac: connections.json
     /// has the same shape as the files that are synced and exported, and a program to run must never ride along.
     func toolPaths() -> [UUID: String] {

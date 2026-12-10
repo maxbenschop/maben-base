@@ -336,9 +336,9 @@ struct ConnectionFile: Codable {
     }
 }
 
-/// A text prompt as a modal alert (passphrases, URL lists).
+/// A text prompt as a modal alert (passphrases, URL lists, a group's name). `value` is what the field starts with.
 @MainActor
-func ask(_ title: String, detail: String, placeholder: String = "", secure: Bool = false, multiline: Bool = false, button: String = "OK") -> String? {
+func ask(_ title: String, detail: String, placeholder: String = "", value: String = "", secure: Bool = false, multiline: Bool = false, button: String = "OK") -> String? {
     let alert = NSAlert()
     alert.messageText = title
     alert.informativeText = detail
@@ -354,6 +354,7 @@ func ask(_ title: String, detail: String, placeholder: String = "", secure: Bool
     } else {
         let f = secure ? NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24)) : NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
         f.placeholderString = placeholder
+        f.stringValue = value
         field = f
     }
     alert.accessoryView = field
