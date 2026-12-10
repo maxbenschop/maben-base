@@ -165,7 +165,7 @@ final class Workspace: ObservableObject {
     }
 
     func renameFolder(_ kind: DBObject.Kind, _ folder: FolderTree.Folder) {
-        guard let name = ask("Rename \(folder.name)", detail: "A slash puts it inside another folder: Archive/\(folder.name) moves it, and everything in it, into Archive.",
+        guard let name = ask("Rename \(folder.name)", detail: "To move it, and everything in it, into another folder, put that folder's name and a slash in front.",
                              placeholder: "Folder", value: folder.path.joined(separator: "/"), button: "Rename") else { return }
         editFolders(kind) { $0.rename(folder.path, to: name) }
     }

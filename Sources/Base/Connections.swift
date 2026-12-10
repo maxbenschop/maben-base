@@ -322,7 +322,7 @@ struct ConnectionsView: View {
 
     private func rename(_ group: FolderTree.Folder) {
         let path = group.path.joined(separator: "/")
-        guard let name = ask("Rename \(group.name)", detail: "A slash puts it inside another group: Clients/\(group.name) moves it, and everything in it, into Clients.",
+        guard let name = ask("Rename \(group.name)", detail: "To move it, and everything in it, into another group, put that group's name and a slash in front.",
                              placeholder: "Group", value: path, button: "Rename") else { return }
         list.renameGroup(group.path, to: name)
     }
