@@ -3,7 +3,7 @@
 Every release of Maben Base. The newest version is at the top. `publish.sh` uses the section for the version it
 releases as the GitHub release notes, and base.maben.gg/changelog is built from this file.
 
-## Unreleased
+## 0.3.1 · 10 December 2026
 
 - Settings… opens again. After the first time it was used, the Settings window opened with no size, so nothing showed: from the menu, with ⌘, and for Check for Updates…
 
