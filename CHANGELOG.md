@@ -3,7 +3,7 @@
 Every release of Maben Base. The newest version is at the top. `publish.sh` uses the section for the version it
 releases as the GitHub release notes, and base.maben.gg/changelog is built from this file.
 
-## Unreleased
+## 0.4 · 10 December 2026
 
 - Drag a table onto a folder in the sidebar to put it there. Let go on a table that is in a folder and it joins that folder; let go on the Tables header to take it out of its folder. Views and functions drag the same way, within their own section
 
